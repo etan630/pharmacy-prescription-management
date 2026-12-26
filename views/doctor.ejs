@@ -187,11 +187,10 @@
             <h2 class="section-heading">Manage Patients</h2>
             <div class="form-container">
                 <form action="/doctor/manage-patients" method="POST">
-                    <input type="hidden" name="doctorId" value="<%= doctorId %>">
                     <% allPatients.forEach(function(patient) { %>
                         <div class="form-check">
-                            <input class="form-check-input" type="checkbox" name="patientIds" value="<%= patient.name %>" <% if (patients.map(p => p.name).includes(patient.name)) { %> checked <% } %>>
-                            <label class="form-check-label" for="patientIds"><%= patient.name %></label>
+                            <input class="form-check-input" type="checkbox" id="patient-<%= patient.id %>" name="patientIds" value="<%= patient.id %>" <% if (patients.some(p => p.id === patient.id)) { %> checked <% } %>>
+                            <label class="form-check-label" for="patient-<%= patient.id %>"><%= patient.name %> (<%= patient.email %>)</label>
                         </div>
                     <% }); %>
                     <button type="submit" class="btn btn-success w-100">Manage Patients</button>
@@ -224,13 +223,14 @@
                                 <td>
                                     <form action="/doctor/update-request-status" method="POST">
                                         <input type="hidden" name="requestId" value="<%= request.id %>">
-                                        <input type="hidden" name="patientName" value="<%= patient.name %>">
+                                        <input type="hidden" name="patientId" value="<%= patient.id %>">
                                         <textarea name="notes" class="form-control" rows="2"></textarea>
-                                        <select name="status" class="form-select" onchange="this.form.submit()">
-                                            <option value="Not Seen">None</option>
-                                            <option value="Approved">Yes</option>
-                                            <option value="Denied">No</option>
+                                        <select name="status" class="form-select" aria-label="Request status" required>
+                                            <option value="" disabled selected>Select status</option>
+                                            <option value="Approved">Approve</option>
+                                            <option value="Denied">Deny</option>
                                         </select>
+                                        <button class="btn btn-success" type="submit">Save</button>
                                     </form>
                                 </td>
                             </tr>

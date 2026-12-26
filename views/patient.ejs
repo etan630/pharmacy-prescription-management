@@ -167,7 +167,7 @@
                     </div>
                     <div class="mb-3">
                         <label for="quantity" class="form-label">Quantity</label>
-                        <input type="number" class="form-control" id="quantity" name="quantity" required>
+                        <input type="number" class="form-control" id="quantity" name="quantity" min="1" step="1" required>
                     </div>
                     <div class="mb-3">
                         <label for="distributor" class="form-label">Distributor</label>
@@ -196,7 +196,6 @@
                     </tr>
                 </thead>
                 <tbody>
-                    <% const patient = patients.find(p => p.name === name); %>
                     <% if (patient) { %>
                         <% patient.requests.forEach(function(request) { %>
                             <tr>
@@ -220,30 +219,30 @@
                     <div class="row">
                         <div class="col-md-6 mb-3">
                             <label for="age" class="form-label">Age</label>
-                            <input type="number" class="form-control" id="age" name="age" required>
+                            <input type="number" class="form-control" id="age" name="age" min="0" step="1" value="<%= patient.healthRecord.age ?? '' %>" required>
                         </div>
                         <div class="col-md-6 mb-3">
                             <label for="weight" class="form-label">Weight</label>
-                            <input type="number" class="form-control" id="weight" name="weight" required>
+                            <input type="number" class="form-control" id="weight" name="weight" min="0" step="any" value="<%= patient.healthRecord.weight ?? '' %>" required>
                         </div>
                     </div>
                     <div class="row">
                         <div class="col-md-6 mb-3">
                             <label for="height" class="form-label">Height (cm)</label>
-                            <input type="number" class="form-control" id="height" name="height" required>
+                            <input type="number" class="form-control" id="height" name="height" min="0" step="any" value="<%= patient.healthRecord.height ?? '' %>" required>
                         </div>
                         <div class="col-md-6 mb-3">
                             <label for="gender" class="form-label">Gender</label>
                             <select class="form-select" id="gender" name="gender" required>
-                                <option value="male">Male</option>
-                                <option value="female">Female</option>
-                                <option value="other">Other</option>
+                                <option value="male" <% if (patient.healthRecord.gender === 'male') { %>selected<% } %>>Male</option>
+                                <option value="female" <% if (patient.healthRecord.gender === 'female') { %>selected<% } %>>Female</option>
+                                <option value="other" <% if (patient.healthRecord.gender === 'other') { %>selected<% } %>>Other</option>
                             </select>
                         </div>
                     </div>
                     <div class="mb-3">
                         <label for="allergies" class="form-label">Known Allergies</label>
-                        <textarea class="form-control" id="allergies" name="allergies" required></textarea>
+                        <textarea class="form-control" id="allergies" name="allergies" required><%= patient.healthRecord.allergies ?? '' %></textarea>
                     </div>
                     <button type="submit" class="btn btn-success w-100">Update Record</button>
                 </form>

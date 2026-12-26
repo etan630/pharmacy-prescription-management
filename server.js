@@ -1,267 +1,288 @@
-if (process.env.NODE_ENV !== "production") {
-    require("dotenv").config();
-}
+const path = require('node:path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 
-// Important Libraries
-const express = require("express");
-const app = express();
-const bcrypt = require("bcrypt"); // importing bcrypt package
-const passport = require("passport");
-const initializePassport = require("./passport-config");
-const flash = require("express-flash");
-const session = require("express-session");
-const methodOverride = require("method-override");
-const { v4: uuidv4 } = require('uuid'); // To generate unique IDs
-
-// nodemailer configuration
+const express = require('express');
+const bcrypt = require('bcrypt');
+const passport = require('passport');
+const initializePassport = require('./passport-config');
+const flash = require('express-flash');
+const session = require('express-session');
+const methodOverride = require('method-override');
+const { v4: uuidv4 } = require('uuid');
 const nodemailer = require('nodemailer');
 
-// Replace these values with your actual email and password
-const outlookEmail = 'skrishnani@outlook.com';
-const outlookPassword = 's81448144';
+const app = express();
+const sessionSecret = process.env.SESSION_SECRET;
+if (!sessionSecret || !sessionSecret.trim()) {
+    throw new Error('Set SESSION_SECRET in .env before starting the server.');
+}
 
-const transporter = nodemailer.createTransport({
-    service: 'Outlook365',
-    auth: {
-        user: outlookEmail,
-        pass: outlookPassword,
-    },
-});
+const { SMTP_HOST, SMTP_USER, SMTP_PASS, SMTP_FROM } = process.env;
+const smtpPort = Number(process.env.SMTP_PORT || 587);
+let transporter;
 
-const sendEmail = (toEmail, subject, message) => {
-    const mailOptions = {
-        from: outlookEmail, // Ensure this matches the auth.user
-        to: toEmail, // Single email recipient
-        subject: subject,
-        text: message,
-    };
-
-    transporter.sendMail(mailOptions, (error, info) => {
-        if (error) {
-            return console.error('Error sending email:', error);
-        }
-        console.log('Email sent:', info.response);
+if (SMTP_HOST || SMTP_USER || SMTP_PASS || SMTP_FROM) {
+    if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS || !SMTP_FROM ||
+        !Number.isInteger(smtpPort) || smtpPort < 1 || smtpPort > 65535) {
+        throw new Error('Set SMTP_HOST, SMTP_USER, SMTP_PASS, SMTP_FROM and a valid SMTP_PORT to enable email.');
+    }
+    transporter = nodemailer.createTransport({
+        host: SMTP_HOST,
+        port: smtpPort,
+        secure: smtpPort === 465,
+        requireTLS: smtpPort !== 465,
+        auth: { user: SMTP_USER, pass: SMTP_PASS }
     });
-};
+}
+
+function sendStatusEmail(email, status) {
+    if (!transporter) return;
+
+    transporter.sendMail({
+        from: SMTP_FROM,
+        to: email,
+        subject: 'Status Update',
+        text: `Your prescription request status changed to "${status}". Check it out on your portal.`
+    }).catch(error => {
+        console.error('Status email could not be sent:', error.code || 'SMTP error');
+    });
+}
+
+// In-memory data storage
+const users = [];
+const patients = [];
+const doctors = [];
+const distributors = [];
+
+const normalizeEmail = email => typeof email === 'string' ? email.trim().toLowerCase() : '';
 
 initializePassport(
     passport,
-    email => users.find(user => user.email == email),
+    email => users.find(user => user.email === normalizeEmail(email)),
     id => users.find(user => user.id === id)
 );
 
-const users = [];
-
+app.set('view engine', 'ejs');
+app.set('views', path.join(__dirname, 'views'));
 app.use(express.urlencoded({ extended: false }));
-app.use(flash());
 app.use(session({
-    secret: process.env.SESSION_SECRET,
-    resave: false, // won't resave the session variable if nothing is changed
-    saveUninitialized: false
+    secret: sessionSecret,
+    resave: false,
+    saveUninitialized: false,
+    cookie: { sameSite: 'lax', httpOnly: true }
 }));
+app.use(flash());
 app.use(passport.initialize());
 app.use(passport.session());
-app.use(methodOverride("_method"));
-app.set('view engine', 'ejs');
+app.use(methodOverride('_method'));
 
-// In-memory data storage
-let patients = [];
-let doctors = [];
-let distributors = [];
+function requireRole(role) {
+    return (req, res, next) => {
+        if (!req.isAuthenticated()) return res.redirect('/login');
+        if (req.user.userType !== role) return res.sendStatus(403);
+        next();
+    };
+}
 
-// Patient Routes
-app.post('/patient/request-refill', (req, res) => {
+function checkNotAuthenticated(req, res, next) {
+    if (req.isAuthenticated()) return res.redirect('/' + req.user.userType);
+    next();
+}
+
+function hasRequiredFields(body, fields) {
+    return fields.every(field => typeof body[field] === 'string' && body[field].trim());
+}
+
+app.get('/', (req, res) => {
+    res.redirect(req.isAuthenticated() ? '/' + req.user.userType : '/login');
+});
+
+// Patient routes
+app.get('/patient', requireRole('patient'), (req, res) => {
+    const patient = patients.find(p => p.id === req.user.id);
+    res.render('patient', { name: req.user.name, patient });
+});
+
+app.post('/patient/request-refill', requireRole('patient'), (req, res) => {
     const { prescription, quantity, distributor, reason } = req.body;
-    const name = req.user.name;
-    let patient = patients.find(p => p.name === name);
-    
-    if (!patient) {
-        patient = { name, requests: [], healthRecord: {} };
-        patients.push(patient);
+    if (!hasRequiredFields(req.body, ['prescription', 'quantity', 'distributor', 'reason']) ||
+        !Number.isSafeInteger(Number(quantity)) || Number(quantity) < 1) {
+        return res.status(400).send('Enter a prescription, positive whole-number quantity, distributor and reason.');
     }
 
-    patient.requests.push({ id: uuidv4(), prescription, quantity, distributor, reason, status: 'Not Seen', notes: '' });
+    const patient = patients.find(p => p.id === req.user.id);
+    patient.requests.push({
+        id: uuidv4(),
+        prescription,
+        quantity,
+        distributor,
+        reason,
+        status: 'Not Seen',
+        notes: ''
+    });
     res.redirect('/patient');
 });
 
-app.post('/patient/update-health-record', (req, res) => {
+app.post('/patient/update-health-record', requireRole('patient'), (req, res) => {
     const { age, weight, height, gender, allergies } = req.body;
-    const name = req.user.name;
-    let patient = patients.find(p => p.name === name);
-
-    if (!patient) {
-        patient = { name, requests: [], healthRecord: {} };
-        patients.push(patient);
+    if (!hasRequiredFields(req.body, ['age', 'weight', 'height', 'gender', 'allergies']) ||
+        !Number.isSafeInteger(Number(age)) || Number(age) < 0 ||
+        !Number.isFinite(Number(weight)) || Number(weight) <= 0 ||
+        !Number.isFinite(Number(height)) || Number(height) <= 0 ||
+        !['male', 'female', 'other'].includes(gender)) {
+        return res.status(400).send('Enter a valid health record.');
     }
 
+    const patient = patients.find(p => p.id === req.user.id);
     patient.healthRecord = { age, weight, height, gender, allergies };
     res.redirect('/patient');
 });
 
-// Doctor Routes
-app.post('/doctor/manage-patients', (req, res) => {
-    const { doctorId, patientIds } = req.body;
-    let doctor = doctors.find(d => d.id === doctorId);
-
-    if (doctor) {
-        const patientIdsArray = Array.isArray(patientIds) ? patientIds : [patientIds];
-        doctor.patients = patientIdsArray.map(id => patients.find(p => p.name === id));
-        res.redirect('/doctor');
-    } else {
-        res.status(404).send('Doctor not found');
-    }
-});
-
-app.post('/doctor/update-request-status', (req, res) => {
-    const { requestId, status, patientName, notes } = req.body;
-    const doctorName = req.user.name;
-    let patient = patients.find(p => p.name === patientName);
-
-    if (patient) {
-        let request = patient.requests.find(r => r.id === requestId);
-        if (request) {
-            request.status = status;
-            request.approvedBy = doctorName; // Add the doctor's name
-            request.notes = notes; // Add doctor's notes
-
-            sendEmail(patient.email, "Status Update", `Your prescription request status changed to "${status}". Check it out on your portal.`);
-            
-            res.redirect('/doctor');
-        } else {
-            res.status(404).send('Request not found');
-        }
-    } else {
-        res.status(404).send('Patient not found');
-    }
-});
-
-app.post('/doctor/add-distributor', (req, res) => {
-    const { name, address, phone, email, contactPerson } = req.body;
-    distributors.push({ name, address, phone, email, contactPerson });
-    res.redirect('/doctor');
-});
-
-// Render pages
-app.get('/doctor', checkAuthenticated, (req, res) => {
+// Doctor routes
+app.get('/doctor', requireRole('doctor'), (req, res) => {
     const doctor = doctors.find(d => d.id === req.user.id);
-    const managedPatients = doctor ? doctor.patients : [];
-
-    const allRequests = managedPatients.flatMap(p => 
-        p.requests.map(r => ({ ...r, patientName: p.name }))
+    const managedPatients = doctor.patients;
+    const allRequests = managedPatients.flatMap(patient =>
+        patient.requests.map(request => ({ ...request, patientName: patient.name }))
     );
 
     res.render('doctor', {
         name: req.user.name,
-        doctorId: req.user.id,
         patients: managedPatients,
         allPatients: patients,
-        distributors: distributors,
-        allRequests: allRequests
+        distributors,
+        allRequests
     });
 });
 
-app.get('/patient', checkAuthenticated, (req, res) => {
-    res.render('patient', { name: req.user.name, patients });
+app.post('/doctor/manage-patients', requireRole('doctor'), (req, res) => {
+    const doctor = doctors.find(d => d.id === req.user.id);
+    const { patientIds } = req.body;
+    const ids = new Set(patientIds === undefined ? [] : [].concat(patientIds));
+    const selected = patients.filter(patient => ids.has(patient.id));
+    if (selected.length !== ids.size) return res.status(400).send('Invalid patient selection.');
+
+    doctor.patients = selected;
+    res.redirect('/doctor');
+});
+
+app.post('/doctor/update-request-status', requireRole('doctor'), (req, res) => {
+    const { requestId, status, patientId, notes } = req.body;
+    if (!['Approved', 'Denied'].includes(status) ||
+        (notes !== undefined && typeof notes !== 'string')) {
+        return res.status(400).send('Select a valid request status.');
+    }
+
+    const doctor = doctors.find(d => d.id === req.user.id);
+    const patient = doctor.patients.find(p => p.id === patientId);
+    if (!patient) return res.status(404).send('Managed patient not found');
+
+    const request = patient.requests.find(r => r.id === requestId);
+    if (!request) return res.status(404).send('Request not found');
+
+    const statusChanged = request.status !== status;
+    request.status = status;
+    request.approvedBy = req.user.name;
+    request.notes = notes || '';
+    if (statusChanged) sendStatusEmail(patient.email, status);
+    res.redirect('/doctor');
+});
+
+app.post('/doctor/add-distributor', requireRole('doctor'), (req, res) => {
+    const { name, address, phone, email, contactPerson } = req.body;
+    if (!hasRequiredFields(req.body, ['name', 'address', 'phone', 'email', 'contactPerson'])) {
+        return res.status(400).send('Complete all distributor fields.');
+    }
+    distributors.push({ name, address, phone, email, contactPerson });
+    res.redirect('/doctor');
 });
 
 app.get('/login', checkNotAuthenticated, (req, res) => {
-    res.render("login.ejs");
+    res.render('login');
 });
 
 app.get('/register', checkNotAuthenticated, (req, res) => {
-    res.render("register.ejs");
+    res.render('register');
 });
 
-// configuring the login post functionality
-app.post("/login", checkNotAuthenticated, (req, res, next) => {
-    passport.authenticate("local", (err, user, info) => {
-        if (err) {
-            return next(err);
-        }
+app.post('/login', checkNotAuthenticated, (req, res, next) => {
+    passport.authenticate('local', (err, user) => {
+        if (err) return next(err);
         if (!user) {
-            req.flash('error', "Invalid email or password");
-            return res.redirect("/login");
+            req.flash('error', 'Invalid email or password');
+            return res.redirect('/login');
         }
         if (user.userType !== req.body.userRole) {
-            // User role does not match the userType
             req.flash('error', "Login doesn't exist under user type");
-            return res.redirect("/login");
+            return res.redirect('/login');
         }
-        req.logIn(user, (err) => {
-            if (err) {
-                return next(err);
-            }
-            if (user.userType === "doctor") {
-                return res.redirect("/doctor");
-            } else if (user.userType === "patient") {
-                return res.redirect("/patient");
-            } else {
-                return res.redirect("/login");
-            }
+        req.logIn(user, err => {
+            if (err) return next(err);
+            res.redirect('/' + user.userType);
         });
     })(req, res, next);
 });
 
-// configuring the register post functionality
-app.post("/register", checkNotAuthenticated, async (req, res) => {
+app.post('/register', checkNotAuthenticated, async (req, res, next) => {
+    const { name, password, userRole } = req.body;
+    const email = normalizeEmail(req.body.email);
+    if (typeof name !== 'string' || !name.trim() ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+        typeof password !== 'string' || !password.trim() || Buffer.byteLength(password) > 72 ||
+        !['doctor', 'patient'].includes(userRole)) {
+        req.flash('error', 'Enter a valid name, email, password (up to 72 bytes) and role.');
+        return res.redirect('/register');
+    }
+
     try {
-        const hashedPassword = await bcrypt.hash(req.body.password, 10);
+        if (users.some(user => user.email === email)) {
+            req.flash('error', 'An account with that email already exists.');
+            return res.redirect('/register');
+        }
+
+        const hashedPassword = await bcrypt.hash(password, 10);
+        // Recheck after hashing to prevent concurrent duplicate registrations.
+        if (users.some(user => user.email === email)) {
+            req.flash('error', 'An account with that email already exists.');
+            return res.redirect('/register');
+        }
+
         const newUser = {
-            id: Date.now().toString(),
-            name: req.body.name,
-            email: req.body.email,
+            id: uuidv4(),
+            name: name.trim(),
+            email,
             password: hashedPassword,
-            userType: req.body.userRole,
+            userType: userRole
         };
         users.push(newUser);
 
-        if (req.body.userRole === "doctor") {
-            doctors.push({ id: newUser.id, name: req.body.name, patients: [] });
-        } else if (req.body.userRole === "patient") {
-            patients.push({ name: req.body.name, email: req.body.email, requests: [], healthRecord: {} });
+        if (userRole === 'doctor') {
+            doctors.push({ id: newUser.id, name: newUser.name, patients: [] });
+        } else {
+            patients.push({ id: newUser.id, name: newUser.name, email, requests: [], healthRecord: {} });
         }
-        console.log(users); // Display newly registered in the console
-        res.redirect("/login");
-    } catch (e) {
-        console.log(e);
-        res.redirect("/register");
+        res.redirect('/login');
+    } catch (error) {
+        next(error);
     }
 });
 
-// End Routes
-
-app.delete("/logout", (req, res, next) => {
-    const userType = req.user ? req.user.userType : null;
+app.delete('/logout', (req, res, next) => {
     req.logout(err => {
         if (err) return next(err);
-        if (userType === "doctor") {
-            return res.redirect("/doctor");
-        } else if (userType === "patient") {
-            return res.redirect("/patient");
-        } else {
-            return res.redirect("/login");
-        }
+        res.redirect('/login');
     });
 });
 
-function checkAuthenticated(req, res, next) {
-    if (req.isAuthenticated()) {
-        return next();
+if (require.main === module) {
+    const port = Number(process.env.PORT || 3000);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error('PORT must be an integer between 1 and 65535.');
     }
-    res.redirect("/login");
+    app.listen(port, '127.0.0.1', () => {
+        console.log(`Server started at http://127.0.0.1:${port}`);
+        if (!transporter) console.log('Email notifications are disabled.');
+    });
 }
 
-function checkNotAuthenticated(req, res, next) {
-    if (req.isAuthenticated()) {
-        if (req.user.userType === "doctor") {
-            return res.redirect("/doctor");
-        } else if (req.user.userType === "patient") {
-            return res.redirect("/patient");
-        }
-    }
-    next();
-}
-
-app.listen(3000, () => {
-    console.log('Server started on port 3000');
-});
+module.exports = app;

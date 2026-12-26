@@ -1,30 +1,22 @@
-const localStrategy = require("passport-local").Strategy
-const bcrypt = require("bcrypt")
+const LocalStrategy = require('passport-local').Strategy;
+const bcrypt = require('bcrypt');
 
 function initialize(passport, getUserByEmail, getUserById) {
-    // function to authenticate users
-    const authenticateUsers = async(email, password, done) => {
-        // gets users by email
-        const user = getUserByEmail(email)
-        if (user == null) {
-            return done(null, false, {message: "No user found with inputted email"})
-        }
+    passport.use(new LocalStrategy({ usernameField: 'email' }, async (email, password, done) => {
         try {
-            if (await bcrypt.compare(password, user.password)) {
-                return done(null, user)
-            } else {
-                return done(null, false, {message: "Password Incorrect"})
+            const user = getUserByEmail(email);
+            if (!user || typeof password !== 'string' ||
+                Buffer.byteLength(password) > 72 || !(await bcrypt.compare(password, user.password))) {
+                return done(null, false);
             }
-        } catch(e) {
-            console.log(e);
-            return done(e)
+            return done(null, user);
+        } catch (error) {
+            return done(error);
         }
-    }
-    passport.use(new localStrategy({usernameField: 'email'}, authenticateUsers))
-    passport.serializeUser((user, done) => done(null, user.id))
-    passport.deserializeUser((id, done) => {
-        return done(null, getUserById(id))
-    })
+    }));
+
+    passport.serializeUser((user, done) => done(null, user.id));
+    passport.deserializeUser((id, done) => done(null, getUserById(id) || false));
 }
 
-module.exports = initialize
+module.exports = initialize;
